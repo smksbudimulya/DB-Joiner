@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rekap Nilai CandyCBT — Offline &amp; GitHub Pages</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-badge">CBT</div>
+        <div>
+          <h1 id="app-title">Rekap Nilai CandyCBT</h1>
+          <p id="app-subtitle" class="subtitle">Berjalan 100% di browser lokal tanpa database server</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <label class="btn btn-primary" for="sql-file-input">
+          <span>+ Muat File .SQL</span>
+        </label>
+        <input id="sql-file-input" type="file" accept=".sql" multiple hidden>
+        <button id="btn-clear-db" class="btn btn-ghost" type="button" hidden>Hapus Data Lokal</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- Upload / Dropzone -->
+    <section id="dropzone-section" class="dropzone-card">
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Pilih atau seret file SQL CandyCBT">
+        <div class="dropzone-icon" aria-hidden="true">SQL</div>
+        <h2>Seret &amp; lepas file backup <code>.sql</code> CandyCBT di sini</h2>
+        <p>
+          Bisa memuat <strong>1 file gabungan</strong> (<code>candycbt_gabungan.sql</code>) atau
+          <strong>banyak file backup harian sekaligus</strong> untuk digabungkan otomatis di browser.
+        </p>
+        <div class="dropzone-actions">
+          <label class="btn btn-primary" for="sql-file-input">Pilih File .SQL</label>
+        </div>
+        <p class="privacy-note">
+          Aman untuk GitHub Pages: file <code>.sql</code> diproses seluruhnya di browser Anda dan tidak pernah dikirim ke server mana pun.
+        </p>
+      </div>
+      <div id="loading-banner" class="loading-banner" hidden>
+        <div class="spinner" aria-hidden="true"></div>
+        <span id="loading-text">Memproses file SQL...</span>
+      </div>
+    </section>
+
+    <!-- Dashboard (muncul setelah data dimuat) -->
+    <section id="dashboard" hidden>
+      <!-- Info Sumber Data -->
+      <div class="info-bar">
+        <div class="info-bar-left">
+          <span class="status-dot"></span>
+          <span id="source-info">Data dimuat</span>
+        </div>
+        <div class="info-bar-right">
+          <button id="btn-download-merged-sql" class="btn btn-sm btn-outline" type="button" hidden>
+            Unduh Gabungan .SQL
+          </button>
+        </div>
+      </div>
+
+      <!-- Summary Cards -->
+      <div class="stats-grid">
+        <div class="stat-card">
+          <span class="stat-label">Data Nilai Tampil</span>
+          <strong id="stat-nilai" class="stat-value">0</strong>
+          <span id="stat-nilai-sub" class="stat-sub">dari 0 total rekaman</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Siswa Tercakup</span>
+          <strong id="stat-siswa" class="stat-value">0</strong>
+          <span id="stat-siswa-sub" class="stat-sub">0 kelas aktif</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Rata-rata Nilai</span>
+          <strong id="stat-avg" class="stat-value">-</strong>
+          <span id="stat-avg-sub" class="stat-sub">Tertinggi: - | Terendah: -</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Ketuntasan (KKM)</span>
+          <strong id="stat-kkm" class="stat-value">-</strong>
+          <span id="stat-kkm-sub" class="stat-sub">Tuntas: 0 | Belum: 0</span>
+        </div>
+      </div>
+
+      <!-- Filter & Export Bar -->
+      <section class="panel">
+        <div class="filters-grid">
+          <div class="field">
+            <label for="filter-kelas">Kelas</label>
+            <select id="filter-kelas">
+              <option value="">Semua Kelas</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filter-ujian">Mapel / Jadwal Ujian</label>
+            <select id="filter-ujian">
+              <option value="">Semua Mapel &amp; Jadwal</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filter-status">Status Pengerjaan</label>
+            <select id="filter-status">
+              <option value="">Semua Status</option>
+              <option value="selesai">Selesai (Ada Nilai)</option>
+              <option value="tuntas">Tuntas (&ge; KKM)</option>
+              <option value="remedial">Di Bawah KKM</option>
+              <option value="proses">Belum Selesai</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filter-search">Cari Siswa (Nama / NIS)</label>
+            <input id="filter-search" type="search" placeholder="Ketik nama atau NIS...">
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <label class="checkbox-inline" title="Tampilkan siswa di kelas terpilih yang belum memiliki nilai pada mapel terpilih">
+              <input id="toggle-missing" type="checkbox">
+              <span>Sertakan siswa belum ikut ujian (saat Mapel dipilih)</span>
+            </label>
+          </div>
+          <div class="toolbar-actions">
+            <button id="btn-reset-filter" class="btn btn-sm btn-ghost" type="button">Reset Filter</button>
+            <button id="btn-export-csv" class="btn btn-sm btn-outline" type="button">Export CSV</button>
+            <button id="btn-export-xlsx" class="btn btn-sm btn-success" type="button">Export Excel (.xlsx)</button>
+            <button id="btn-export-leger" class="btn btn-sm btn-primary" type="button">Export Leger Kelas (.xlsx)</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tabel Rekap Nilai -->
+      <section class="panel table-panel">
+        <div class="table-wrap">
+          <table id="nilai-table">
+            <thead>
+              <tr>
+                <th class="col-num">No</th>
+                <th class="sortable" data-sort="nis">NIS</th>
+                <th class="sortable" data-sort="nama">Nama Siswa</th>
+                <th class="sortable" data-sort="kelas">Kelas</th>
+                <th class="sortable" data-sort="mapel">Mapel / Ujian</th>
+                <th class="sortable col-num" data-sort="benar">Benar</th>
+                <th class="sortable col-num" data-sort="salah">Salah</th>
+                <th class="sortable col-num" data-sort="skor">PG</th>
+                <th class="sortable col-num" data-sort="esai">Esai</th>
+                <th class="sortable col-num" data-sort="total">Total</th>
+                <th class="col-num">KKM</th>
+                <th>Status</th>
+                <th class="sortable" data-sort="selesai">Waktu Selesai</th>
+              </tr>
+            </thead>
+            <tbody id="nilai-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="pagination-bar">
+          <div class="pagination-info" id="pagination-info">Menampilkan 0 data</div>
+          <div class="pagination-controls">
+            <label class="per-page-label">
+              Baris:
+              <select id="per-page">
+                <option value="25">25</option>
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+                <option value="500">500</option>
+              </select>
+            </label>
+            <button id="btn-prev" class="btn btn-sm btn-outline" type="button">Sebelumnya</button>
+            <span id="page-indicator" class="page-indicator">1 / 1</span>
+            <button id="btn-next" class="btn btn-sm btn-outline" type="button">Berikutnya</button>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <span>Rekap Nilai CandyCBT &bull; Client-side SQL Reader &amp; Excel Exporter</span>
+    </div>
+  </footer>
+
+  <script src="xlsx.js"></script>
+  <script src="sql-parser.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
