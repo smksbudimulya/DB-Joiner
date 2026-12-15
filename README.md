@@ -1,4 +1,4 @@
-# Rekap Nilai CBT (Browser Lokal & GitHub Pages)
+# Rekap Nilai CandyCBT (Browser Lokal & GitHub Pages)
 
 Aplikasi web statis untuk membaca backup database `.sql` CandyCBT **100% di browser** tanpa server PHP/MySQL, memfilter nilai berdasarkan **Kelas** dan **Mapel/Jadwal Ujian**, serta mengekspor ke **Excel (`.xlsx`)** dan **CSV**.
 
@@ -6,6 +6,7 @@ Aplikasi web statis untuk membaca backup database `.sql` CandyCBT **100% di brow
 - **Tanpa Database Server:** Seluruh proses parsing SQL dilakukan di browser lokal.
 - **Dukung 1 File atau Banyak File `.sql`:** Bisa langsung membuka `candycbt_gabungan.sql`, atau memilih banyak file backup harian sekaligus untuk digabungkan otomatis di browser (dan tersedia tombol **Unduh Gabungan .SQL**).
 - **Filter Lengkap:** Filter per **Kelas**, **Mapel / Jadwal Ujian**, **Status (Tuntas / Di Bawah KKM / Belum Selesai)**, pencarian **Nama / NIS**, serta opsi menampilkan siswa yang belum mengikuti ujian.
+- **Selesaikan Paksa (Hitung Nilai dari Jawaban):** Siswa yang berstatus *Belum Selesai* tetapi jawabannya sudah tersimpan di tabel `jawaban` dapat diselesaikan paksa (per siswa maupun massal) untuk menghitung nilai PG otomatis dari kunci tabel `soal`, lalu diekspor ke Excel atau diunduh kembali sebagai `.sql`.
 - **Export Excel (`.xlsx`) & CSV:**
   - **Export Excel (.xlsx):** Mengekspor tabel sesuai filter aktif dengan tipe angka asli (siap diolah rumus Excel).
   - **Export Leger Kelas (.xlsx):** Membuat 1 workbook Excel berisi sheet terpisah per kelas dengan kolom seluruh mapel dan rata-rata siswa.

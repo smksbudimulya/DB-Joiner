@@ -1,11 +1,21 @@
 /*
  * Client-side MySQL dump parser & multi-backup CandyCBT merger.
- * Supports single-row and multi-row INSERT statements, multi-line strings, and MySQL escapes.
+ * Supports single-row and multi-row INSERT statements, multi-line strings,
+ * MySQL escapes, and precomputing force-finish scores from `jawaban` + `soal`.
  */
 (function (global) {
   "use strict";
 
-  const UI_TABLES = new Set(["setting", "kelas", "mapel", "siswa", "ujian", "nilai"]);
+  const UI_TABLES = new Set([
+    "setting",
+    "kelas",
+    "mapel",
+    "siswa",
+    "ujian",
+    "nilai",
+    "soal",
+    "jawaban",
+  ]);
 
   function unescapeMysqlString(raw) {
     let out = "";
@@ -41,7 +51,10 @@
 
       const row = [];
       while (i < n) {
-        while (i < n && (clause[i] === " " || clause[i] === "\t" || clause[i] === "\r" || clause[i] === "\n")) {
+        while (
+          i < n &&
+          (clause[i] === " " || clause[i] === "\t" || clause[i] === "\r" || clause[i] === "\n")
+        ) {
           i++;
         }
         if (i >= n) break;
@@ -52,7 +65,7 @@
 
         if (clause[i] === "'") {
           i++; // skip opening quote
-          let start = i;
+          const start = i;
           let hasEscape = false;
           while (i < n) {
             if (clause[i] === "\\") {
@@ -75,7 +88,7 @@
             break;
           }
         } else {
-          let start = i;
+          const start = i;
           while (i < n && clause[i] !== "," && clause[i] !== ")") i++;
           const token = clause.slice(start, i).trim();
           row.push(token.toUpperCase() === "NULL" ? null : token);
@@ -92,9 +105,6 @@
     return rows;
   }
 
-  /**
-   * Find statement end ';' outside single-quoted strings.
-   */
   function findStatementEnd(text, startIdx) {
     let inQuote = false;
     for (let i = startIdx; i < text.length; i++) {
@@ -128,9 +138,6 @@
     return fileName || "";
   }
 
-  /**
-   * Parse a CandyCBT .sql text. If keepAllTables=true, also retain raw tables for SQL merge export.
-   */
   function parseSqlDump(text, fileName, options = {}) {
     const keepAllTables = Boolean(options.keepAllTables);
     const tablesNeeded = options.tables || UI_TABLES;
@@ -142,7 +149,6 @@
     const len = text.length;
 
     while (idx < len) {
-      // Find next CREATE TABLE or INSERT INTO at line start
       const nextCreate = keepAllTables ? text.indexOf("CREATE TABLE `", idx) : -1;
       const nextInsert = text.indexOf("INSERT INTO `", idx);
 
@@ -221,6 +227,40 @@
     return Number.isFinite(n) ? n : null;
   }
 
+  /**
+   * Compute PG score from saved `jawaban` rows + `soal` answer keys + `ujian` weights.
+   * Formula matches CandyCBT: skor = round((benar / tampil_pg) * bobot_pg, 2), salah = tampil_pg - benar.
+   */
+  function computePendingScore(jRows, soalById, ujianObj, existingEsai) {
+    const tampilPg = ujianObj.tampil_pg || 0;
+    const bobotPg = ujianObj.bobot_pg ?? 100;
+    let answeredCount = 0;
+    let benar = 0;
+
+    for (const j of jRows) {
+      if (String(j[7]) !== "1") continue; // jenis=1 (Pilihan Ganda)
+      const ans = j[5] ? String(j[5]).trim().toUpperCase() : "";
+      if (ans !== "") answeredCount++;
+      const s = soalById.get(String(j[3]));
+      if (s && ans !== "" && s.kunci !== "" && ans === s.kunci) {
+        benar++;
+      }
+    }
+
+    const salah = Math.max(0, tampilPg - benar);
+    const skor = tampilPg > 0 ? Number(((benar / tampilPg) * bobotPg).toFixed(2)) : 0;
+    const total = Number((skor + (existingEsai || 0)).toFixed(2));
+
+    return {
+      answeredCount,
+      tampilPg,
+      benar,
+      salah,
+      skor,
+      total,
+    };
+  }
+
   function buildNormalizedDataset(mergedTables, sourceMeta) {
     const settingRow = (mergedTables.setting && mergedTables.setting[0]) || [];
     const schoolName = settingRow[3] || settingRow[1] || "CandyCBT";
@@ -241,6 +281,9 @@
         id_mapel: String(r[0]),
         kode: r[1] || "",
         nama: r[4] || r[1] || "",
+        jml_soal: toNumberOrNull(r[5]) ?? 0,
+        tampil_pg: toNumberOrNull(r[7]) ?? 0,
+        bobot_pg: toNumberOrNull(r[9]) ?? 100,
         level: r[11] || "",
         kelasTargets: parsePhpSerializedStrings(r[13]),
         kkm: toNumberOrNull(r[16]),
@@ -277,6 +320,8 @@
         id_mapel: idMapel,
         kode_ujian: r[5] || "",
         nama: r[6] || r[1] || (mapel ? mapel.kode : ""),
+        bobot_pg: toNumberOrNull(r[9]) ?? (mapel ? mapel.bobot_pg : 100),
+        tampil_pg: toNumberOrNull(r[12]) ?? (mapel ? mapel.tampil_pg : 0),
         tgl_ujian: r[15] || "",
         level: r[19] || (mapel ? mapel.level : ""),
         kelasTargets: parsePhpSerializedStrings(r[20]).length
@@ -290,6 +335,26 @@
       return u;
     });
 
+    // Index soal keys & jawaban by (id_ujian, id_siswa) for incomplete rows
+    const soalById = new Map();
+    for (const s of mergedTables.soal || []) {
+      soalById.set(String(s[0]), {
+        jenis: String(s[4] || "1"),
+        kunci: s[10] ? String(s[10]).trim().toUpperCase() : "",
+      });
+    }
+
+    const jawabanByUjianSiswa = new Map();
+    for (const j of mergedTables.jawaban || []) {
+      const key = `${j[4]}|${j[1]}`;
+      let list = jawabanByUjianSiswa.get(key);
+      if (!list) {
+        list = [];
+        jawabanByUjianSiswa.set(key, list);
+      }
+      list.push(j);
+    }
+
     const nilaiList = (mergedTables.nilai || [])
       .filter((r) => r[2] && String(r[2]) !== "0")
       .map((r) => {
@@ -300,7 +365,15 @@
         const mapel = mapelById[idMapel] || {};
         const ujian = ujianById[idUjian] || {};
         const total = toNumberOrNull(r[12]);
+        const nilaiEsai = toNumberOrNull(r[10]);
         const kkm = ujian.kkm ?? mapel.kkm ?? null;
+
+        let pendingCalc = null;
+        if (total === null && soalById.size > 0) {
+          const jRows = jawabanByUjianSiswa.get(`${idUjian}|${idSiswa}`) || [];
+          pendingCalc = computePendingScore(jRows, soalById, ujian, nilaiEsai);
+        }
+
         return {
           id_nilai: String(r[0]),
           id_ujian: idUjian,
@@ -313,13 +386,16 @@
           mapel_nama: mapel.nama || ujian.nama || "",
           tgl_ujian: ujian.tgl_ujian || "",
           ujian_mulai: r[5] || "",
+          ujian_berlangsung: r[6] || "",
           ujian_selesai: r[7] || "",
           jml_benar: toNumberOrNull(r[8]),
           jml_salah: toNumberOrNull(r[9]),
-          nilai_esai: toNumberOrNull(r[10]),
+          nilai_esai: nilaiEsai,
           skor: toNumberOrNull(r[11]),
           total: total,
           kkm: kkm,
+          pendingCalc: pendingCalc,
+          forcedFinish: false,
         };
       });
 
@@ -336,9 +412,9 @@
   }
 
   /**
-   * Merge 1 or more parsed CandyCBT dumps into normalized dataset + optional raw merged tables.
+   * Merge 1 or more parsed CandyCBT dumps into normalized dataset + raw merged tables.
    */
-  function mergeCandyCbtDumps(dumps, includeRawSqlTables = false) {
+  function mergeCandyCbtDumps(dumps, includeRawSqlTables = true) {
     const sorted = [...dumps].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
     if (sorted.length === 1) {
@@ -348,16 +424,21 @@
         fileNames: [d.fileName],
         timestamp: d.timestamp,
       });
-      return { dataset, rawMerged: null };
+      const rawMerged = includeRawSqlTables
+        ? {
+            tableOrder: d.tableOrder,
+            creates: d.creates,
+            rows: d.rows,
+          }
+        : null;
+      return { dataset, rawMerged };
     }
 
-    // Choose latest dump with the richest master data (last chronologically)
     const latest = sorted[sorted.length - 1];
     const mergedUjian = [];
     const ujianKeyToNewId = new Map();
     const dumpUjianMap = new Map();
 
-    // Collect ujian chronologically; skip identical (kode_nama, id_mapel, tgl_ujian)
     for (let di = 0; di < sorted.length; di++) {
       const d = sorted[di];
       const uMap = new Map();
@@ -376,11 +457,7 @@
       }
     }
 
-    // Deduplicate nilai by (id_ujian_new, id_siswa) & (id_mapel, id_siswa) smartly:
-    // Prefer completed scores (total != null) over incomplete (null), and later backups on tie.
     const bestNilaiByUjianSiswa = new Map();
-    const mapelSiswaFinished = new Set();
-
     for (let di = 0; di < sorted.length; di++) {
       const d = sorted[di];
       const uMap = dumpUjianMap.get(di);
@@ -390,64 +467,56 @@
         if (!newUjianId) continue;
 
         const key = `${newUjianId}|${n[3]}`;
-        const msKey = `${n[2]}|${n[3]}`;
         const hasTotal = n[12] !== null && n[12] !== "";
         const existing = bestNilaiByUjianSiswa.get(key);
 
         if (!existing) {
           bestNilaiByUjianSiswa.set(key, { row: n, newUjianId, hasTotal, dumpIdx: di });
-          if (hasTotal) mapelSiswaFinished.add(msKey);
-        } else {
-          // Replace if existing was incomplete and new is complete, OR both complete/incomplete and new is later
-          if ((!existing.hasTotal && hasTotal) || (existing.hasTotal === hasTotal && di >= existing.dumpIdx)) {
-            bestNilaiByUjianSiswa.set(key, { row: n, newUjianId, hasTotal, dumpIdx: di });
-            if (hasTotal) mapelSiswaFinished.add(msKey);
-          }
+        } else if ((!existing.hasTotal && hasTotal) || (existing.hasTotal === hasTotal && di >= existing.dumpIdx)) {
+          bestNilaiByUjianSiswa.set(key, { row: n, newUjianId, hasTotal, dumpIdx: di });
         }
       }
     }
 
     const mergedNilai = [];
-    const keptJawabanUjianSiswa = new Set();
     let nilaiIdx = 1;
     for (const item of bestNilaiByUjianSiswa.values()) {
       const copy = [...item.row];
       copy[0] = String(nilaiIdx++);
       copy[1] = item.newUjianId;
       mergedNilai.push(copy);
-      keptJawabanUjianSiswa.add(`${item.dumpIdx}|${item.row[1]}|${item.row[3]}`);
+    }
+
+    // Merge jawaban (latest dump takes precedence per (id_ujian, id_siswa, id_soal),
+    // but if an earlier dump had more answers for an incomplete row, keep union by (id_ujian, id_siswa, id_soal))
+    const mergedJawaban = [];
+    let jIdx = 1;
+    const seenJawabanKey = new Set();
+    for (let di = sorted.length - 1; di >= 0; di--) {
+      const d = sorted[di];
+      const uMap = dumpUjianMap.get(di);
+      for (const j of d.rows.jawaban || []) {
+        const newUjianId = uMap.get(String(j[4]));
+        if (!newUjianId) continue;
+        const jk = `${newUjianId}|${j[1]}|${j[3]}`;
+        if (seenJawabanKey.has(jk)) continue;
+        seenJawabanKey.add(jk);
+        const copy = [...j];
+        copy[0] = String(jIdx++);
+        copy[4] = newUjianId;
+        mergedJawaban.push(copy);
+      }
     }
 
     const mergedTables = {
       ...latest.rows,
       ujian: mergedUjian,
       nilai: mergedNilai,
+      jawaban: mergedJawaban,
     };
 
     let rawMerged = null;
     if (includeRawSqlTables) {
-      // Merge jawaban corresponding to winning (dumpIdx, old_id_ujian, id_siswa)
-      // Fallback: if a student's jawaban exists in an earlier dump with more answers for an incomplete row, keep the richer set
-      const mergedJawaban = [];
-      let jIdx = 1;
-      const seenJawabanKey = new Set();
-      for (let di = sorted.length - 1; di >= 0; di--) {
-        const d = sorted[di];
-        const uMap = dumpUjianMap.get(di);
-        for (const j of d.rows.jawaban || []) {
-          const newUjianId = uMap.get(String(j[4]));
-          if (!newUjianId) continue;
-          const jk = `${newUjianId}|${j[1]}|${j[3]}`; // (id_ujian, id_siswa, id_soal)
-          if (seenJawabanKey.has(jk)) continue;
-          seenJawabanKey.add(jk);
-          const copy = [...j];
-          copy[0] = String(jIdx++);
-          copy[4] = newUjianId;
-          mergedJawaban.push(copy);
-        }
-      }
-
-      // Deduplicate logs
       const seenLog = new Set();
       const rawLogs = [];
       for (const d of sorted) {
@@ -463,8 +532,6 @@
       rawLogs.forEach((l, i) => {
         l[0] = String(i + 1);
       });
-
-      mergedTables.jawaban = mergedJawaban;
       mergedTables.log = rawLogs;
       rawMerged = {
         tableOrder: latest.tableOrder,
@@ -480,6 +547,28 @@
     });
 
     return { dataset, rawMerged };
+  }
+
+  /**
+   * Apply force-finished dataset nilai updates back to rawMerged.rows.nilai for SQL export.
+   */
+  function syncForcedNilaiToRaw(rawMerged, nilaiList) {
+    if (!rawMerged || !rawMerged.rows || !rawMerged.rows.nilai) return;
+    const byId = new Map();
+    for (const n of nilaiList) {
+      if (n.forcedFinish) byId.set(n.id_nilai, n);
+    }
+    if (byId.size === 0) return;
+
+    for (const rawRow of rawMerged.rows.nilai) {
+      const updated = byId.get(String(rawRow[0]));
+      if (!updated) continue;
+      rawRow[7] = updated.ujian_selesai || rawRow[6] || rawRow[5] || "";
+      rawRow[8] = String(updated.jml_benar);
+      rawRow[9] = String(updated.jml_salah);
+      rawRow[11] = String(updated.skor);
+      rawRow[12] = String(updated.total);
+    }
   }
 
   function escapeSqlLiteral(val) {
@@ -527,6 +616,7 @@
   global.CandySql = {
     parseSqlDump,
     mergeCandyCbtDumps,
+    syncForcedNilaiToRaw,
     buildMergedSqlText,
   };
 })(typeof window !== "undefined" ? window : globalThis);

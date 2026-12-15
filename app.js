@@ -28,6 +28,7 @@
     loadingText: document.getElementById("loading-text"),
     dashboard: document.getElementById("dashboard"),
     sourceInfo: document.getElementById("source-info"),
+    btnForceFinish: document.getElementById("btn-force-finish"),
     btnDownloadSql: document.getElementById("btn-download-merged-sql"),
     statNilai: document.getElementById("stat-nilai"),
     statNilaiSub: document.getElementById("stat-nilai-sub"),
@@ -135,13 +136,13 @@
         const text = await files[i].text();
         dumps.push(
           window.CandySql.parseSqlDump(text, files[i].name, {
-            keepAllTables: isMulti,
+            keepAllTables: true,
           })
         );
       }
 
       setLoading(true, "Menyusun data rekap nilai...");
-      const { dataset, rawMerged } = window.CandySql.mergeCandyCbtDumps(dumps, isMulti);
+      const { dataset, rawMerged } = window.CandySql.mergeCandyCbtDumps(dumps, true);
 
       if (dataset.siswaList.length === 0 && dataset.nilaiList.length === 0) {
         alert("File SQL berhasil dibaca, tetapi tidak ditemukan tabel siswa/nilai CandyCBT.");
@@ -193,7 +194,11 @@
       meta.fileCount > 1
         ? `${meta.fileCount} file digabung otomatis`
         : (meta.fileNames && meta.fileNames[0]) || "Data tersimpan lokal";
-    el.sourceInfo.textContent = `Sumber: ${fileLabel} • ${ds.siswaList.length} siswa • ${ds.ujianList.length} jadwal ujian • ${ds.nilaiList.length} data nilai`;
+    const hasLegacyCache = ds.nilaiList.some((r) => r.total === null && r.pendingCalc === undefined);
+    const cacheHint = hasLegacyCache
+      ? " • (Muat ulang file .SQL untuk mengaktifkan Selesaikan Paksa)"
+      : "";
+    el.sourceInfo.textContent = `Sumber: ${fileLabel} • ${ds.siswaList.length} siswa • ${ds.ujianList.length} jadwal ujian • ${ds.nilaiList.length} data nilai${cacheHint}`;
 
     el.dropzoneSection.hidden = true;
     el.dashboard.hidden = false;
@@ -465,7 +470,7 @@
           { text: r.nilai_esai ?? "-", cls: "col-num" },
           { text: r.total ?? "-", cls: "col-num score-strong" },
           { text: r.kkm ?? "-", cls: "col-num" },
-          { badge: getStatusLabel(r), badgeClass },
+          { statusRow: r, badge: getStatusLabel(r), badgeClass },
           { text: r.ujian_selesai || "-" },
         ];
 
@@ -473,10 +478,29 @@
           const td = document.createElement("td");
           if (c.cls) td.className = c.cls;
           if (c.badge) {
+            const wrap = document.createElement("div");
+            wrap.className = "status-cell";
             const span = document.createElement("span");
             span.className = `badge ${c.badgeClass}`;
             span.textContent = c.badge;
-            td.appendChild(span);
+            wrap.appendChild(span);
+
+            if (c.statusRow.forcedFinish) {
+              const tag = document.createElement("span");
+              tag.className = "forced-tag";
+              tag.textContent = "(Paksa)";
+              wrap.appendChild(tag);
+            } else if (statusCat === "proses" && c.statusRow.pendingCalc) {
+              const pc = c.statusRow.pendingCalc;
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "btn btn-warning btn-xs";
+              btn.title = `${pc.answeredCount}/${pc.tampilPg} soal terjawab — perkiraan nilai ${pc.total}`;
+              btn.textContent = `Selesaikan (${pc.answeredCount}/${pc.tampilPg})`;
+              btn.addEventListener("click", () => forceFinishRows([c.statusRow]));
+              wrap.appendChild(btn);
+            }
+            td.appendChild(wrap);
           } else {
             td.textContent = String(c.text);
           }
@@ -503,9 +527,72 @@
     });
   }
 
+  function updateForceFinishButton() {
+    if (!state.dataset) {
+      el.btnForceFinish.hidden = true;
+      return;
+    }
+    const pendingInView = state.filteredRows.filter(
+      (r) => !r.isMissing && r.total === null && r.pendingCalc
+    );
+    const withAnswers = pendingInView.filter((r) => r.pendingCalc.answeredCount > 0).length;
+    if (pendingInView.length === 0) {
+      el.btnForceFinish.hidden = true;
+    } else {
+      el.btnForceFinish.hidden = false;
+      el.btnForceFinish.textContent =
+        withAnswers < pendingInView.length
+          ? `Selesaikan Paksa (${withAnswers} ada jawaban / ${pendingInView.length} total)`
+          : `Selesaikan Paksa (${pendingInView.length})`;
+    }
+  }
+
+  async function forceFinishRows(targetRows, onlyWithAnswers = false) {
+    const candidates = targetRows.filter(
+      (r) =>
+        !r.isMissing &&
+        r.total === null &&
+        r.pendingCalc &&
+        (!onlyWithAnswers || r.pendingCalc.answeredCount > 0)
+    );
+    if (candidates.length === 0) {
+      alert("Tidak ada data ujian 'Belum Selesai' yang memiliki kunci/jawaban tersimpan.");
+      return;
+    }
+
+    if (candidates.length > 1) {
+      const withAns = candidates.filter((r) => r.pendingCalc.answeredCount > 0).length;
+      const ok = confirm(
+        `Selesaikan paksa ${candidates.length} data ujian yang belum selesai?\n` +
+          `(${withAns} memiliki jawaban tersimpan, ${candidates.length - withAns} belum menjawab soal apa pun -> nilai 0)\n\n` +
+          `Nilai akan dihitung otomatis dari tabel jawaban & kunci soal.`
+      );
+      if (!ok) return;
+    }
+
+    for (const r of candidates) {
+      const pc = r.pendingCalc;
+      r.jml_benar = pc.benar;
+      r.jml_salah = pc.salah;
+      r.skor = pc.skor;
+      r.total = pc.total;
+      if (!r.ujian_selesai) {
+        r.ujian_selesai = r.ujian_berlangsung || r.ujian_mulai || "Selesai Paksa";
+      }
+      r.forcedFinish = true;
+    }
+
+    if (state.rawMerged) {
+      window.CandySql.syncForcedNilaiToRaw(state.rawMerged, state.dataset.nilaiList);
+    }
+    await saveDatasetLocal(state.dataset);
+    refreshView();
+  }
+
   function refreshView() {
     buildFilteredRows();
     updateSummaryCards();
+    updateForceFinishButton();
     renderTable();
   }
 
@@ -778,6 +865,9 @@
   el.btnExportXlsx.addEventListener("click", exportXlsx);
   el.btnExportLeger.addEventListener("click", exportLegerXlsx);
   el.btnDownloadSql.addEventListener("click", downloadMergedSql);
+  el.btnForceFinish.addEventListener("click", () => {
+    forceFinishRows(state.filteredRows);
+  });
 
   el.btnClearDb.addEventListener("click", async () => {
     await clearDatasetLocal();
