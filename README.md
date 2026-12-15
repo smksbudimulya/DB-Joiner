@@ -1,4 +1,4 @@
-# Rekap Nilai CandyCBT (Browser Lokal & GitHub Pages)
+# Rekap Nilai CBT (Browser Lokal & GitHub Pages)
 
 Aplikasi web statis untuk membaca backup database `.sql` CandyCBT **100% di browser** tanpa server PHP/MySQL, memfilter nilai berdasarkan **Kelas** dan **Mapel/Jadwal Ujian**, serta mengekspor ke **Excel (`.xlsx`)** dan **CSV**.
 
